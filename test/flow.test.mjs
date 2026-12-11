@@ -1,0 +1,35 @@
+// Node test of the guardrail flow: propose -> refused confirm -> owner reply -> saved -> undo.
+const store = {}; globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } };
+const L = await import('../src/lib/ledger.js');
+const { runTool } = await import('../src/lib/tools.js');
+const { parse } = await import('../src/lib/demo.js');
+let state = L.load(), pending = null;
+const ctx = { getState: () => state, setState: (s) => { state = s; }, getPending: () => pending, setPending: (p) => { pending = p; }, log: () => {} };
+const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exit(1); } console.log('ok  ', m); };
+
+const before = L.customers(state).find((c) => c.key === 'ramesh').balance;
+let r = runTool('propose_entry', parse('Ramesh ji ko 450 rupaye ka saman udhaar diya').args, ctx);
+assert(r.status === 'awaiting_confirmation' && r.entry.name === 'Ramesh', 'propose matches existing customer "Ramesh ji" -> Ramesh');
+assert(L.customers(state).find((c) => c.key === 'ramesh').balance === before, 'nothing saved before confirmation');
+r = runTool('confirm_entry', { pending_id: pending.id }, ctx);
+assert(r.status === 'refused', 'confirm refused until owner answers the read-back');
+pending = { ...pending, ownerReplied: true };
+r = runTool('confirm_entry', { pending_id: 'wrong' }, ctx);
+assert(r.status === 'error', 'confirm with wrong id rejected');
+r = runTool('confirm_entry', { pending_id: pending.id }, ctx);
+assert(r.status === 'saved' && L.customers(state).find((c) => c.key === 'ramesh').balance === before + 450, 'saved after yes, balance +450');
+r = runTool('undo_last', {}, ctx);
+assert(r.status === 'undone' && L.customers(state).find((c) => c.key === 'ramesh').balance === before, 'undo restores balance');
+r = runTool('propose_entry', { type: 'credit', name: 'Ramesh' }, ctx);
+assert(r.status === 'error' && /Amount/.test(r.error), 'missing amount -> ask for it, nothing staged');
+r = runTool('propose_entry', { type: 'credit', name: 'Ramesh', amount: 500000 }, ctx);
+assert(r.status === 'error', 'implausible amount rejected');
+r = runTool('propose_entry', parse('Maggi ke 40 packet bike').args, ctx);
+assert(r.warnings.includes('sale_exceeds_stock'), 'sale above stock is flagged');
+r = runTool('propose_entry', parse('Fevicol ke 5 piece aaye').args, ctx);
+assert(r.warnings.includes('new_item'), 'new item flagged');
+r = runTool('get_balance', { name: 'Kishore' }, ctx);
+assert(r.status === 'not_found', 'unknown customer -> not_found, no invented balance');
+r = runTool('morning_brief', {}, ctx);
+assert(r.low.some((x) => x.item === 'Parle-G') && r.overdue.some((x) => x.name === 'Sunita Didi'), 'briefing lists low Parle-G and overdue Sunita Didi');
+console.log('all passed');
